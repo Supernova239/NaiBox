@@ -64,16 +64,19 @@ class LinkRecovery:
             return
         try:
             # Only retry a connection we dropped. Never override a different network or profile.
-            expected = self.pending or (self.adapter, net.SSID, True)
+            adapter = self.adapter
             self.adapter = None
-            if wireless.status() != expected:
+            expected = wireless.status(self.pending)
+            if self.pending and expected != self.pending:
                 self.pending = None
+                return
+            if not self.pending and (expected.adapter != adapter or expected.ssid != net.SSID or not expected.auto):
                 return
             self.retry_at = now + 300
             record(action='开始自动重连')
             if not self.pending:
                 disconnected = wireless.change('disconnect', expected)
-                if disconnected != (expected[0], '', True):
+                if disconnected != expected._replace(ssid=''):
                     record(action='自动重连取消，无线状态已变化')
                     return
                 self.pending = disconnected

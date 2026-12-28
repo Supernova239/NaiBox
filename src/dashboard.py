@@ -113,14 +113,12 @@ class Reader(QThread):
 
 
 class WirelessTask(QThread):
-    result = Signal(object, str)
-
     def run(self):
         try:
             data = wireless.change(self.action, self.expected) if self.action else wireless.status()
-            self.result.emit(data, '')
+            self.result = data, data.error
         except (RuntimeError, OSError) as error:
-            self.result.emit(None, str(error))
+            self.result = None, str(error)
 
 
 class Check(QThread):
@@ -281,7 +279,9 @@ class Dashboard(QWidget):
         self.reader = Reader()
         self.reader.ready.connect(self.update_data)
         self.wlan = WirelessTask()
-        self.wlan.result.connect(self.wlan_result)
+        self.wlan.finished.connect(self.wlan_finished)
+        self.wlan_busy = False
+        self.pending_wifi = ''
         self.wlan_check = 0
         self.wlan_failed = False
         self.changed_at = 0
@@ -1185,19 +1185,32 @@ class Dashboard(QWidget):
         self.refresh()
 
     def request_wifi(self, action=''):
-        if self.wlan.isRunning():
+        if action:
+            self.auto_wifi.setEnabled(False)
+            self.connect_btn.setEnabled(False)
+            self.notice.setText({'connect':'正在连接…','disconnect':'正在断开…'}.get(action,'正在更新自动重连…'))
+            self.notice.show()
+        if self.wlan_busy:
+            if action and not self.wlan.action:
+                self.pending_wifi = action
             return
+        self.wlan_busy = True
         self.wlan.action = action
         self.wlan.expected = self.wifi
         self.wlan_check = time.time()
-        self.auto_wifi.setEnabled(False)
-        self.connect_btn.setEnabled(False)
-        if action:
-            self.notice.setText({'connect':'正在连接…','disconnect':'正在断开…'}.get(action,'正在更新自动重连…'))
-            self.notice.show()
         self.wlan.start()
 
+    def wlan_finished(self):
+        self.wlan_result(*self.wlan.result)
+
     def wlan_result(self, data, error):
+        self.wlan_busy = False
+        if self.pending_wifi:
+            action, self.pending_wifi = self.pending_wifi, ''
+            if data == self.wifi and not error:
+                self.request_wifi(action)
+                return
+            error = error or '无线状态已变化，请重试'
         if data and self.wifi and data[1] != self.wifi[1]:
             self.changed_at = self.wlan_check
             self.reader.checked = 0
@@ -1210,8 +1223,6 @@ class Dashboard(QWidget):
         self.auto_wifi.setEnabled(bool(data and data[2] is not None))
         if self.wlan.action and error:
             self.wlan_check = 0
-        elif data and data[2] is None:
-            error = '未读取到 SEU-WLAN 配置，请先在 Windows 中连接一次'
         # Keep the failure visible during the immediate status refresh.
         if error or self.wlan.action or not self.wlan_failed:
             self.notice.setText(error)

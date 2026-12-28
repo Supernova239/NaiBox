@@ -278,6 +278,44 @@ class DashboardTests(unittest.TestCase):
         w.wlan_result(('WLAN','',True),'')
         self.assertFalse(w.notice.isVisible())
 
+    def test_wifi_refresh_keeps_click_and_rechecks_target(self):
+        w = self.w
+        state = ('WLAN',diagnose.SSID,False)
+        w.wlan_result(state,'')
+        w.request_wifi()
+        self.assertTrue(w.auto_wifi.isEnabled())
+        self.assertTrue(w.connect_btn.isEnabled())
+        w.auto_wifi.click()
+        self.assertFalse(w.auto_wifi.isEnabled())
+        self.assertEqual(w.wlan.action,'')
+        w.wlan_result(state,'')
+        self.assertEqual(w.wlan.action,'auto')
+        self.assertEqual(w.wlan.expected,state)
+        self.assertFalse(w.auto_wifi.isEnabled())
+        w.wlan_result(('WLAN',diagnose.SSID,True),'')
+        w.request_wifi()
+        w.auto_wifi.click()
+        w.wlan_result(('WLAN','Other',True),'')
+        self.assertEqual(w.wlan.action,'')
+        self.assertTrue(w.auto_wifi.isChecked())
+        self.assertIn('已变化',w.notice.text())
+
+    def test_wifi_unavailable_reasons(self):
+        w = self.w
+        connected = 'Name : WLAN\n SSID : SEU-WLAN\n Profile : SEU-WLAN'
+        profile = 'Name : SEU-WLAN\n SSID name : "SEU-WLAN"'
+        for raw,reply,message in [('Name : WLAN', 'Name : Other\n SSID name : "Other"', '未保存'),
+                                  (connected, RuntimeError('请检查配置权限'), '权限'),
+                                  (connected, profile, '连接模式')]:
+            with self.subTest(message=message), patch.object(dashboard.wireless,'wlan',side_effect=[raw,reply]):
+                w.request_wifi()
+                w.wlan.run()
+                w.wlan.finished.emit()
+                self.assertFalse(w.auto_wifi.isEnabled())
+                self.assertIn(message,w.notice.text())
+                self.assertTrue(w.notice.isVisible())
+                self.assertEqual(w.portal.isEnabled(),raw==connected)
+
     def test_home_feedback(self):
         w = self.w
         w.wlan_result(('WLAN',diagnose.SSID,True),'')

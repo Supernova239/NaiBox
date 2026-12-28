@@ -52,13 +52,92 @@ class LaunchTests(unittest.TestCase):
 
 
 class WirelessTests(unittest.TestCase):
+    def test_active_profile_name_and_ssid_are_both_checked(self):
+        raw = '名称 : WLAN 3\n SSID : SEU-WLAN\n 配置文件 : SEU-WLAN 2'
+        profile = '名称 : SEU-WLAN 2\n 连接模式 : 手动连接\n SSID 名称 :“SEU-WLAN”'
+        with patch.object(wireless,'wlan',side_effect=[raw,profile,raw,profile,'',raw,profile.replace('手动','自动')]) as wlan:
+            state = wireless.status()
+            self.assertFalse(state[2])
+            self.assertTrue(wireless.change('auto',state)[2])
+            self.assertIn(call('set','profileparameter','name=SEU-WLAN 2','interface=WLAN 3','connectionmode=auto'),
+                          wlan.call_args_list)
+        for changed in [profile.replace('“SEU-WLAN”','“Other”'),profile.replace(' 2',' 3')]:
+            with patch.object(wireless,'wlan',side_effect=[raw,changed]) as wlan, self.assertRaises(RuntimeError):
+                wireless.change('auto',state)
+            self.assertEqual(wlan.call_count,2)
+
+    def test_find_saved_profile_on_second_adapter(self):
+        raw = 'Name : Wi-Fi\n SSID : Other\nName : WLAN 3\n State : disconnected'
+        other = 'Name : SEU-WLAN\n Connection mode : Connect automatically\n SSID name : "Other"\n'
+        campus = 'Name : campus\n Connection mode : Connect manually\n SSID name : "SEU-WLAN"'
+        connected = raw + '\n SSID : SEU-WLAN\n Profile : campus'
+        with patch.object(wireless,'wlan',side_effect=[raw,other,other+campus]) as wlan:
+            state = wireless.status()
+            self.assertEqual(state[:3],('WLAN 3','',False))
+            self.assertEqual(wlan.call_args.args[-1],'interface=WLAN 3')
+        with patch.object(wireless,'wlan',side_effect=[raw,campus,'',connected,campus]) as wlan, \
+                patch.object(wireless.time,'sleep'):
+            self.assertEqual(wireless.change('connect',state)[1],net.SSID)
+            self.assertIn(call('connect','name=campus','ssid=SEU-WLAN','interface=WLAN 3'),wlan.call_args_list)
+
+    def test_ambiguous_or_unverified_profile_is_never_modified(self):
+        profile = 'Name : campus\n SSID name : "SEU-WLAN"\n Connection mode : Connect automatically\n'
+        for text in [profile+profile.replace('campus','campus 2'),profile.replace('campus','campus*'),
+                     profile.replace('"SEU-WLAN"','"Other"').replace('campus','SEU-WLAN')]:
+            with self.subTest(profile=text), patch.object(wireless,'wlan',side_effect=['Name : WLAN',text]*2) as wlan:
+                state = wireless.status()
+                self.assertIsNone(state.auto)
+                self.assertTrue(state.error)
+                with self.assertRaises(RuntimeError):
+                    wireless.change('manual',state)
+                self.assertTrue(all(c.args[0]=='show' for c in wlan.call_args_list))
+
+    def test_access_denied_is_not_a_missing_profile(self):
+        interface = SimpleNamespace(returncode=0,stdout=b'Name : WLAN\n SSID : SEU-WLAN\n Profile : campus')
+        denied = SimpleNamespace(returncode=1,stdout=b'Error 5: Access is denied.')
+        with patch.object(wireless,'run',side_effect=[interface,denied]):
+            state = wireless.status()
+            self.assertIsNone(state.auto)
+            self.assertEqual(state.ssid,net.SSID)
+            self.assertIn('权限',state.error)
+        with patch.object(wireless,'run',return_value=denied), self.assertRaisesRegex(RuntimeError,'权限'):
+            wireless.status()
+
+    def test_netsh_missing_and_unreadable_profiles(self):
+        interface = SimpleNamespace(returncode=0,stdout=b'Name : WLAN')
+        for code,text,reason in [(1,b'Profile "*" does not exist on interface "WLAN".', '未保存'),
+                                 (0,b'There is no profile on the system.', '未保存'),
+                                 (0,b'Location permission is required.', '权限'),
+                                 (0,b'Unexpected response', '核实')]:
+            reply = SimpleNamespace(returncode=code,stdout=text)
+            with self.subTest(text=text), patch.object(wireless,'run',side_effect=[interface,reply]):
+                state = wireless.status()
+                self.assertIsNone(state.auto)
+                self.assertIn(reason,state.error)
+
+    def test_recovery_stays_on_original_profile_after_disconnect(self):
+        raw = 'Name : Wi-Fi\nName : WLAN 3\n'
+        connected = raw + 'SSID : SEU-WLAN\n Profile : campus'
+        profile = 'Name : campus\n SSID name : "SEU-WLAN"\n Connection mode : Connect automatically'
+        recovery = monitor.LinkRecovery()
+        responses = [connected,profile,connected,profile,'',raw,profile,raw,profile,'',connected,profile]
+        with patch.object(wireless,'wlan',side_effect=responses) as wlan, patch.object(wireless.time,'sleep'):
+            for t in (0,30,60):
+                recovery.check({'wifi':net.SSID,'adapter':'WLAN 3','ip':''},t)
+            self.assertEqual([c for c in wlan.call_args_list if c.args[0]!='show'],[
+                call('disconnect','interface=WLAN 3'),call('connect','name=campus','ssid=SEU-WLAN','interface=WLAN 3')])
+            self.assertTrue(all(c.args[2:]==('name=campus','interface=WLAN 3') for c in wlan.call_args_list
+                                if c.args[:2]==('show','profiles')))
+            self.assertIsNone(recovery.pending)
+
     def test_panel_and_monitor_choose_same_adapter(self):
         raw = 'Name : Wi-Fi\n SSID : Other\nName : WLAN 3\n SSID : SEU-WLAN\n Signal : 80%'
         config = SimpleNamespace(returncode=0, stdout=b'IP Address : 10.0.0.1')
         with patch.object(net, 'run', side_effect=[SimpleNamespace(stdout=raw.encode()), config]):
             data = net.network()
-        with patch.object(wireless, 'wlan', side_effect=[raw, 'Connection mode : Connect automatically']):
-            self.assertEqual(wireless.status(), (data['adapter'], data['wifi'], True))
+        profile = 'Name : SEU-WLAN\n SSID name : "SEU-WLAN"\n Connection mode : Connect automatically'
+        with patch.object(wireless, 'wlan', side_effect=[raw, profile]):
+            self.assertEqual(wireless.status(), wireless.Wifi(data['adapter'], data['wifi'], True, net.SSID))
         self.assertEqual((data['adapter'], data['signal']), ('WLAN 3', '80%'))
         with patch.object(net, 'run', return_value=SimpleNamespace(stdout=raw.split('Name : WLAN')[0].encode())):
             self.assertEqual(net.network(), {'wifi': '其他网络'})
@@ -68,8 +147,8 @@ class WirelessTests(unittest.TestCase):
         failed = dict(wifi=net.SSID, adapter='WLAN 3', ip='10.0.0.1', ping='无响应',
                       account='未知/curl-28', external='curl-28', campus='curl-6', backup='curl-6')
         missing = dict(wifi=net.SSID, adapter='WLAN 3', ip='')
-        connected = ('WLAN 3', net.SSID, True)
-        disconnected = ('WLAN 3', '', True)
+        connected = wireless.Wifi('WLAN 3', net.SSID, True, 'SEU-WLAN 2')
+        disconnected = connected._replace(ssid='')
         with patch.object(wireless, 'status', return_value=connected) as status, \
                 patch.object(wireless, 'change', side_effect=[disconnected, connected]) as change:
             for t in (0, 20, 40, 59):
@@ -81,7 +160,7 @@ class WirelessTests(unittest.TestCase):
             for t in range(70, 360, 10):
                 recovery.check(missing, t)
             change.assert_not_called()
-            status.return_value = ('WLAN 3', net.SSID, False)
+            status.return_value = connected._replace(auto=False)
             recovery.check(missing, 360)
             change.assert_not_called()
             status.return_value = connected
@@ -93,7 +172,7 @@ class WirelessTests(unittest.TestCase):
     def test_do_not_interrupt_working_or_changed_link(self):
         failed = dict(wifi=net.SSID, adapter='WLAN 3', ip='169.254.1.2', ping='无网关',
                       account='未知/curl-6', external='curl-6', campus='curl-6', backup='curl-6')
-        with patch.object(wireless, 'status', return_value=('WLAN 3', net.SSID, True)), \
+        with patch.object(wireless, 'status', return_value=wireless.Wifi('WLAN 3', net.SSID, True, net.SSID)), \
                 patch.object(wireless, 'change') as change:
             for good in [dict(external='正常'), dict(backup='200'), dict(campus='200'), dict(ping='1ms'),
                          dict(account='离线'), dict(account='在线'), dict(external='疑似门户/302'),
@@ -107,8 +186,8 @@ class WirelessTests(unittest.TestCase):
         recovery = monitor.LinkRecovery()
         missing = dict(wifi=net.SSID, adapter='WLAN 3', ip='')
         offline = dict(wifi='未连接或无法读取')
-        connected = ('WLAN 3', net.SSID, True)
-        disconnected = ('WLAN 3', '', True)
+        connected = wireless.Wifi('WLAN 3', net.SSID, True, 'SEU-WLAN 2')
+        disconnected = connected._replace(ssid='')
         with patch.object(wireless, 'status', side_effect=[connected, disconnected]), \
                 patch.object(wireless, 'change', side_effect=[disconnected, RuntimeError(), connected]) as change:
             for t in (0, 30, 60):
@@ -127,14 +206,16 @@ class WirelessTests(unittest.TestCase):
                 net.sample()
 
     def test_read_mode(self):
+        profile = '名称 : SEU-WLAN\n SSID 名称 :“SEU-WLAN”\n'
         for text,expected in [('连接模式 : 自动连接',True),('Connection mode : Connect manually',False),('',None)]:
-            with patch.object(wireless,'wlan',side_effect=['名称 : WLAN 3\n SSID : SEU-WLAN',text]):
-                self.assertEqual(wireless.status(),('WLAN 3',net.SSID,expected))
+            with patch.object(wireless,'wlan',side_effect=['名称 : WLAN 3\n SSID : SEU-WLAN',profile+text]):
+                self.assertEqual(wireless.status()[:3],('WLAN 3',net.SSID,expected))
 
     def test_do_not_disconnect_another_network(self):
-        with patch.object(wireless,'status',return_value=('Wi-Fi','Other',True)), patch.object(wireless,'wlan') as wlan:
+        state = wireless.Wifi('Wi-Fi',net.SSID,True,net.SSID)
+        with patch.object(wireless,'status',return_value=state._replace(ssid='Other')), patch.object(wireless,'wlan') as wlan:
             with self.assertRaises(RuntimeError):
-                wireless.change('disconnect',('Wi-Fi',net.SSID,True))
+                wireless.change('disconnect',state)
             wlan.assert_not_called()
 
     def test_profile_and_adapter_scoping(self):
@@ -142,7 +223,7 @@ class WirelessTests(unittest.TestCase):
             ('manual',(net.SSID,True),(net.SSID,False),('set','profileparameter','name=SEU-WLAN','interface=WLAN 3','connectionmode=manual')),
             ('disconnect',(net.SSID,True),('',True),('disconnect','interface=WLAN 3')),
             ('connect',('',True),(net.SSID,True),('connect','name=SEU-WLAN','ssid=SEU-WLAN','interface=WLAN 3'))]:
-            states = [('WLAN 3',*before),('WLAN 3',*after)]
+            states = [wireless.Wifi('WLAN 3',*before,net.SSID),wireless.Wifi('WLAN 3',*after,net.SSID)]
             with patch.object(wireless,'status',side_effect=states), patch.object(wireless,'wlan') as wlan, patch.object(wireless.time,'sleep'):
                 self.assertEqual(wireless.change(action,states[0]),states[1])
                 wlan.assert_called_once_with(*command)

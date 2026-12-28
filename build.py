@@ -27,6 +27,7 @@ def main():
     notices = app / 'licenses'
     shutil.copytree('licenses', notices)
     shutil.copyfile('README.md', app / 'README.md')
+    shutil.copyfile('LICENSE', app / 'LICENSE')
     (app / 'docs').mkdir()
     for guide in ('guide.md', 'release.md'):
         shutil.copyfile(Path('docs') / guide, app / 'docs' / guide)

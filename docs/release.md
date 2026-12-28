@@ -31,9 +31,9 @@ py -3.14 -m venv .venv
 ## 版本迭代
 
 1. 在当前目录修改代码，运行测试并打包。检查 `git status --short` 和 `git diff`，按文件暂存，检查 `git diff --cached` 后提交。日志、开关、work、.venv、build 和 dist 均留在本机。
-2. 首次上线时，在 GitHub 建立空仓库，使用 `git remote add origin <仓库地址>` 关联一次。用 `git push -u origin main` 推送代码。此后正常推送 main 即可，普通提交不会触发发布。
-3. 选定正式版本号后给已通过验证的提交打标签。例如 `git tag -a v1.0.0 -m "NaiBox v1.0.0"`，再单独执行 `git push origin v1.0.0`。每个版本使用新标签。
+2. 用 `git remote -v` 确认 origin 指向 [klay7w/NaiBox](https://github.com/klay7w/NaiBox)，然后执行 `git push origin main`。普通提交不会触发发布。
+3. 选定正式版本号后给已通过验证的提交打标签。例如 `git tag -a v1.0.1 -m "NaiBox v1.0.1"`，再单独执行 `git push origin v1.0.1`。每个版本使用新标签。
 4. GitHub Actions 在 Windows 上执行测试、打包和启动检查，然后创建 Release 草稿。核对变更说明、两个附件和校验值，试用下载包后再点击 **Publish release**。如果 Actions 未启用，可在 Releases 选择同一标签并手动上传本地产出的这两个文件。
-5. 首次正式发布后可在 README 顶部加固定下载链接。将实际仓库网址后接 `/releases/latest/download/NaiBox-windows-x64.zip`。以后各版保持文件名一致，旧版本在 Releases 中按标签查找。
+5. 从 README 顶部的[固定下载链接](https://github.com/klay7w/NaiBox/releases/latest/download/NaiBox-windows-x64.zip)下载 ZIP，核对校验值。以后各版保持附件名称一致，旧版本在 Releases 中按标签查找。
 
 参考 [GitHub 最新版本链接](https://docs.github.com/en/repositories/releasing-projects-on-github/linking-to-releases)、[GitHub CLI 草稿发布](https://cli.github.com/manual/gh_release_create)、[PyInstaller 的目录模式](https://pyinstaller.org/en/stable/operating-mode.html) 和 [Playwright 浏览器通道](https://playwright.dev/python/docs/browsers)。

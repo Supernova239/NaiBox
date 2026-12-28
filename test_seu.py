@@ -1,0 +1,336 @@
+import tempfile
+import unittest
+from datetime import datetime, timedelta
+import uuid
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import call, patch
+
+import win32cred
+from playwright.sync_api import Route
+
+import auth
+import campus
+import diagnose as net
+import monitor
+import tray
+import wireless
+
+
+class WirelessTests(unittest.TestCase):
+    def test_recover_stalled_link(self):
+        recovery = monitor.LinkRecovery()
+        failed = dict(wifi=net.SSID, adapter='WLAN 3', ip='10.0.0.1', ping='无响应',
+                      account='未知/curl-28', external='curl-28', campus='curl-6', backup='curl-6')
+        missing = dict(wifi=net.SSID, adapter='WLAN 3', ip='')
+        connected = ('WLAN 3', net.SSID, True)
+        disconnected = ('WLAN 3', '', True)
+        with patch.object(wireless, 'status', return_value=connected) as status, \
+                patch.object(wireless, 'change', side_effect=[disconnected, connected]) as change:
+            for t in (0, 20, 40, 59):
+                recovery.check(failed, t)
+            change.assert_not_called()
+            recovery.check(failed, 60)
+            self.assertEqual(change.call_args_list, [call('disconnect', connected), call('connect', disconnected)])
+            change.reset_mock()
+            for t in range(70, 360, 10):
+                recovery.check(missing, t)
+            change.assert_not_called()
+            status.return_value = ('WLAN 3', net.SSID, False)
+            recovery.check(missing, 360)
+            change.assert_not_called()
+            status.return_value = connected
+            change.side_effect = [disconnected, connected]
+            for t in range(370, 431, 10):
+                recovery.check(missing, t)
+            self.assertEqual(change.call_count, 2)
+
+    def test_do_not_interrupt_working_or_changed_link(self):
+        failed = dict(wifi=net.SSID, adapter='WLAN 3', ip='169.254.1.2', ping='无网关',
+                      account='未知/curl-6', external='curl-6', campus='curl-6', backup='curl-6')
+        with patch.object(wireless, 'status', return_value=('WLAN 3', net.SSID, True)), \
+                patch.object(wireless, 'change') as change:
+            for good in [dict(external='正常'), dict(backup='200'), dict(campus='200'), dict(ping='1ms'),
+                         dict(account='离线'), dict(account='在线'), dict(external='疑似门户/302'),
+                         dict(wifi='其他网络'), dict(adapter='WLAN 2')]:
+                recovery = monitor.LinkRecovery()
+                for t in (0, 20, 40, 60, 80, 150):
+                    recovery.check(dict(failed, **good) if t == 60 else failed, t)
+            change.assert_not_called()
+
+    def test_retry_only_our_failed_connection(self):
+        recovery = monitor.LinkRecovery()
+        missing = dict(wifi=net.SSID, adapter='WLAN 3', ip='')
+        offline = dict(wifi='未连接或无法读取')
+        connected = ('WLAN 3', net.SSID, True)
+        disconnected = ('WLAN 3', '', True)
+        with patch.object(wireless, 'status', side_effect=[connected, disconnected]), \
+                patch.object(wireless, 'change', side_effect=[disconnected, RuntimeError(), connected]) as change:
+            for t in (0, 30, 60):
+                recovery.check(missing, t)
+            recovery.check(offline, 359)
+            self.assertEqual(change.call_count, 2)
+            recovery.check(offline, 360)
+            recovery.check(offline, 700)
+            self.assertEqual(change.call_args_list, [call('disconnect', connected),
+                             call('connect', disconnected), call('connect', disconnected)])
+
+    def test_failed_config_read_is_not_missing_ip(self):
+        interface = SimpleNamespace(stdout=b'Name : WLAN 3\n SSID : SEU-WLAN')
+        with patch.object(net, 'run', side_effect=[interface, SimpleNamespace(returncode=28)]):
+            with self.assertRaises(RuntimeError):
+                net.sample()
+
+    def test_read_mode(self):
+        for text,expected in [('连接模式 : 自动连接',True),('Connection mode : Connect manually',False),('',None)]:
+            with patch.object(wireless,'wlan',side_effect=['名称 : WLAN 3\n SSID : SEU-WLAN',text]):
+                self.assertEqual(wireless.status(),('WLAN 3',net.SSID,expected))
+
+    def test_do_not_disconnect_another_network(self):
+        with patch.object(wireless,'status',return_value=('Wi-Fi','Other',True)), patch.object(wireless,'wlan') as wlan:
+            with self.assertRaises(RuntimeError):
+                wireless.change('disconnect',('Wi-Fi',net.SSID,True))
+            wlan.assert_not_called()
+
+    def test_profile_and_adapter_scoping(self):
+        for action,before,after,command in [
+            ('manual',(net.SSID,True),(net.SSID,False),('set','profileparameter','name=SEU-WLAN','interface=WLAN 3','connectionmode=manual')),
+            ('disconnect',(net.SSID,True),('',True),('disconnect','interface=WLAN 3')),
+            ('connect',('',True),(net.SSID,True),('connect','name=SEU-WLAN','ssid=SEU-WLAN','interface=WLAN 3'))]:
+            states = [('WLAN 3',*before),('WLAN 3',*after)]
+            with patch.object(wireless,'status',side_effect=states), patch.object(wireless,'wlan') as wlan, patch.object(wireless.time,'sleep'):
+                self.assertEqual(wireless.change(action,states[0]),states[1])
+                wlan.assert_called_once_with(*command)
+
+
+class TrayTests(unittest.TestCase):
+    def test_status_and_stale_data(self):
+        now = datetime.now()
+        data = dict(state='正常', signal='97%', ping='12ms', account='在线',
+                    external='正常', time=now.isoformat())
+        self.assertIn('正在检测', tray.describe(None, now))
+        self.assertEqual(tray.describe(data, now),'SEU-WLAN · 正常')
+        self.assertIn('信号 97 %    网关 12 ms', tray.describe(data, now, details=True))
+        self.assertIn('认证 在线', tray.describe(data, now, details=True))
+        self.assertIn('采样超时', tray.describe(data, now + timedelta(seconds=46)))
+        self.assertIn('未连接', tray.describe(dict(state='未连接', time=now.isoformat()), now))
+
+    def test_reuse_minimized_panel(self):
+        with patch.object(tray.gui, 'FindWindow', return_value=42), patch.object(
+                tray.gui, 'IsIconic', return_value=True), patch.object(
+                tray.gui, 'ShowWindow') as show, patch.object(tray, 'foreground') as focus:
+            tray.open_panel()
+            show.assert_called_once_with(42, tray.c.SW_RESTORE)
+            focus.assert_called_once_with(42)
+
+
+class Tests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        for module, name in [(auth, 'ENABLED'), (auth, 'PAUSED'), (monitor, 'LAST')]:
+            self.enterContext(patch.object(module, name, Path(temp.name) / name))
+        self.enterContext(patch.object(auth, 'TARGET', 'SEU-Test-' + uuid.uuid4().hex))
+        auth.ENABLED.touch()
+        self.data = dict(ip='10.0.0.1', wifi=net.SSID, account='离线', ping='2ms',
+                         external='疑似门户/302', campus='200', backup='curl-28')
+        self.data['state'] = net.classify(self.data)
+
+    def test_api(self):
+        for body, expected in [(b' seucheck({"result":1}) ', '在线'),
+                               (b'seucheck({"result":"0"});', '离线'),
+                               (b'<html>login</html>', '未知'), (b'{}', '未知')]:
+            with patch.object(net, 'fetch', return_value=('200', body)):
+                self.assertTrue(net.account('test').startswith(expected))
+
+    def test_no_false_login(self):
+        for change in [dict(external='正常'), dict(backup='200'), dict(account='在线'),
+                       dict(account='未知', ping='无响应', campus='curl-28'),
+                       dict(wifi='手机热点'), dict(ip='10.0.0.2')]:
+            now = dict(self.data, **change)
+            now['state'] = net.classify(now)
+            self.assertFalse(monitor.eligible(self.data, now))
+        self.assertFalse(monitor.eligible({}, self.data))
+        self.assertTrue(monitor.eligible(self.data, self.data))
+        auth.ENABLED.unlink()
+        self.assertFalse(monitor.eligible(self.data, self.data))
+
+    def test_failure_latches_and_masks(self):
+        with patch.object(auth, 'login', side_effect=Exception('private-password')), \
+                patch.object(net, 'sample', return_value=self.data), self.assertLogs('seu') as logs:
+            monitor.attempt(self.data)
+        self.assertNotIn('private-password', str(logs.output))
+        self.assertTrue(auth.PAUSED.exists())
+        monitor.LAST.unlink()
+        self.assertFalse(monitor.eligible(self.data, self.data))
+
+    def test_recovery_cooldown(self):
+        with patch.object(auth, 'login', return_value='校方已确认在线'), \
+                patch.object(net, 'sample', return_value={'account':'在线'}):
+            monitor.attempt(self.data)
+        self.assertFalse(auth.PAUSED.exists())
+        self.assertFalse(monitor.eligible(self.data, self.data))
+
+    def test_timed_pause(self):
+        with patch.object(auth.time,'time',return_value=1900):
+            auth.pause(60)
+            auth.pause(30)
+            self.assertEqual(auth.resume_at(),5500)
+            self.assertFalse(monitor.eligible(self.data,self.data))
+        with patch.object(auth.time,'time',return_value=5501):
+            self.assertTrue(monitor.eligible(self.data,self.data))
+        auth.set_enabled(False)
+        auth.set_enabled(True)
+        self.assertEqual(auth.ENABLED.read_text(),'')
+
+    def test_destination(self):
+        for url in ['http://w.seu.edu.cn/', 'https://w.seu.edu.cn.example.org/',
+                    'https://w.seu.edu.cn:801/', 'https://w.seu.edu.cn/logout']:
+            self.assertFalse(auth.allowed(url))
+        self.assertTrue(auth.allowed('https://w.seu.edu.cn:804/eportal/portal/login'))
+
+    def test_credential_roundtrip(self):
+        self.addCleanup(auth.forget)
+        auth.save('sample', '临时test')
+        auth.set_enabled(False)
+        self.assertFalse(auth.ENABLED.exists())
+        self.assertFalse(monitor.eligible(self.data,self.data))
+        auth.set_enabled(True)
+        self.assertTrue(auth.ENABLED.exists())
+        cred = win32cred.CredRead(auth.TARGET, 1, 0)
+        self.assertEqual(cred['CredentialBlob'].decode('utf-16-le'), '临时test')
+
+    def test_self_service_remembers_device(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(campus,'PROFILE',Path(folder)/'test-profile'), \
+                auth.sync_playwright() as pw:
+            for visit in range(2):
+                with campus.open_profile(pw,headless=True) as context:
+                    page = context.pages[0]
+                    page.route('**/*',lambda route:route.fulfill(body='<html></html>',content_type='text/html'))
+                    page.goto(campus.SERVICE)
+                    if not visit:
+                        page.evaluate('''() => {
+                            localStorage.device = 'test-only';
+                            document.cookie = 'remember=test; Max-Age=600; Secure';
+                        }''')
+                    else:
+                        self.assertEqual(page.evaluate('localStorage.device'),'test-only')
+                        self.assertIn('remember=test',page.evaluate('document.cookie'))
+
+    def test_login_waits_through_slow_redirect(self):
+        query = campus.Query()
+        notices = []
+        query.progress.connect(notices.append)
+        page = unittest.mock.Mock(url=campus.SERVICE)
+        page.is_closed.return_value = False
+        page.evaluate.side_effect = [{'fields':{},'tables':[],'links':[]},
+                                     {'fields':{'账户余额':'10 元','已用流量':'1 GB'},'tables':[],'links':[]}]
+        def advance(ms):
+            page.url = campus.DASHBOARD
+        page.wait_for_timeout.side_effect = advance
+        page.goto.side_effect = [campus.TimeoutError('slow redirect'), campus.Error('bill timeout')]
+        with patch.object(campus,'read_devices'):
+            self.assertEqual(query.query_page(page)['used'],'1 GB')
+        self.assertEqual(page.goto.call_args_list[0].kwargs['wait_until'],'commit')
+        self.assertEqual(page.evaluate.call_count,2)
+        self.assertIn('正在读取账户…',notices)
+        page.close.assert_not_called()
+
+    def test_login_recovers_after_refresh(self):
+        query = campus.Query()
+        page = unittest.mock.Mock(url='chrome-error://chromewebdata/')
+        page.goto.side_effect = campus.Error('net::ERR_CONNECTION_CLOSED')
+        page.is_closed.return_value = False
+        def refresh(ms):
+            page.url = campus.DASHBOARD+'?from=login'
+        page.wait_for_timeout.side_effect = refresh
+        with patch.object(campus,'collect',return_value={'balance':'10 元'}):
+            self.assertEqual(query.query_page(page),{'balance':'10 元'})
+        page.close.assert_not_called()
+
+    def test_login_manual_close(self):
+        query = campus.Query()
+        page = unittest.mock.Mock(url='https://auth.seu.edu.cn/dist/')
+        page.is_closed.side_effect = [False, True]
+        with patch.object(campus,'collect') as collect:
+            self.assertIsNone(query.query_page(page))
+            collect.assert_not_called()
+
+    def test_self_service_offline(self):
+        pages = {
+            campus.DASHBOARD: '''<dl><dt>25 <small>元</small></dt><dd>账户余额</dd></dl>
+                <dl><dt>16 GB</dt><dd>已用流量</dd></dl>
+                <table><tr><td><label>计费方式：</label></td><td><span>A</span></td></tr></table>
+                <a href="/Self/devices">我的设备</a><a href="https://example.org/">在线设备</a>''',
+            campus.BILLS: '''<table><thead><tr><th>账单开始时间</th>'''+'<th>列</th>'*7+'''</tr></thead>
+                <tbody><tr><td>2026-12-01</td><td></td><td>A</td><td>0</td><td>6</td><td>45</td>
+                <td>2000</td><td>1</td></tr></tbody></table>''',
+            campus.SERVICE+'devices': '''<table><thead><tr><th>MAC</th><th>终端信息</th></tr></thead>
+                <tbody><tr><td>00:01:02:03:04:05</td><td>PC</td></tr></tbody></table>''',
+        }
+        with auth.sync_playwright() as pw:
+            browser = pw.chromium.launch()
+            page = browser.new_page()
+            online = [dict(mac='00:01:02:03:04:05',terminalType='Windows',hostName='PC',loginTime='2026-12-01 10:11:12')]
+            def respond(route):
+                url = route.request.url.split('?')[0]
+                if url==campus.LISTS['在线']:
+                    return route.fulfill(json=online)
+                if url==campus.LISTS['绑定']:
+                    return route.fulfill(status=503)
+                return route.fulfill(body=pages[url],content_type='text/html; charset=utf-8')
+            page.route('**/*',respond)
+            page.goto(campus.DASHBOARD)
+            data = campus.collect(page,lambda: False)
+            self.assertEqual((data['balance'],data['used'],data['method']),('25 元','16 GB','A'))
+            self.assertEqual(data['bills'],[('2026-12','A','2000','0','6')])
+            device = data['devices']['000102030405']
+            self.assertEqual(device['kind'],'Windows')
+            self.assertTrue(device['绑定'] and device['在线'])
+            self.assertEqual(data['confirmed'],{'在线'})
+            page.goto(campus.DASHBOARD)
+            def bindings(route):
+                self.assertIn('sortName=2',route.request.url)
+                row = ['1','000102030405','#PC','昨天',''] if 'pageNumber=1&' in route.request.url else ['0','AABBCCDDEEFF','#Android','今天','']
+                route.fulfill(json={'rows':[row],'total':2})
+            page.route(campus.LISTS['绑定']+'*',bindings)
+            data = campus.collect(page,lambda: False)
+            self.assertEqual(data['confirmed'],{'在线','绑定'})
+            self.assertEqual(len(data['devices']),2)
+            self.assertEqual(data['devices']['000102030405']['time'],'2026-12-01 10:11:12')
+            self.assertFalse(data['devices']['AABBCCDDEEFF'].get('在线'))
+            online.clear()
+            page.goto(campus.DASHBOARD)
+            data = campus.collect(page,lambda: False)
+            self.assertIn('在线',data['confirmed'])
+            self.assertFalse(any(item.get('在线') for item in data['devices'].values()))
+
+    def test_browser_offline(self):
+        # No external requests. Supply the form and intercept the actual submission.
+        submitted = []
+        original = Route.fulfill
+
+        def fetch(route, **kwargs):
+            if route.request.url == net.PORTAL:
+                return SimpleNamespace(status=200)
+            submitted.append(kwargs['max_redirects'])
+            return SimpleNamespace(status=302)
+
+        def serve(route, **kwargs):
+            return original(route, content_type='text/html', body='''
+                    <script>function ee(){}</script>
+                    <input type=hidden name=DDDDD><input type=text name=DDDDD>
+                    <input type=password name=upass><input type=button name=0MKKey
+                    onclick="fetch('https://w.seu.edu.cn:804/eportal/portal/login?test=1')">''')
+
+        with patch.object(Route, 'fetch', fetch), patch.object(Route, 'fulfill', serve), \
+                patch.object(net, 'network', return_value=self.data), \
+                patch.object(net, 'account', side_effect=['离线', '在线']), \
+                patch.object(win32cred, 'CredRead', return_value={'UserName':'test',
+                             'CredentialBlob':'test'.encode('utf-16-le')}):
+            self.assertEqual(auth.login(self.data['ip']), '校方已确认在线')
+        self.assertEqual(submitted, [0])
+
+
+if __name__ == '__main__':
+    unittest.main()

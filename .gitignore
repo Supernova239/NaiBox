@@ -1,0 +1,17 @@
+# Local sessions, diagnostics and development material
+/work/
+/auto.*
+/last-attempt
+/diagnosis.jsonl*
+/status.json
+/status.tmp
+/.env*
+
+# Python and Windows builds
+__pycache__/
+*.py[cod]
+/.venv/
+/.ruff_cache/
+/build/
+/dist/
+/*.spec

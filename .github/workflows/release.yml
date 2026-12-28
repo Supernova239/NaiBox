@@ -25,7 +25,7 @@ jobs:
       - run: .venv/Scripts/python.exe -m pip install -r requirements-build.txt
       - run: .venv/Scripts/python.exe -m playwright install chromium
       - run: .venv/Scripts/python.exe -m unittest -v
-      - run: .venv/Scripts/python.exe build.py
+      - run: .venv/Scripts/python.exe scripts/build.py
       - name: Create draft with ZIP and checksum
         env:
           GH_TOKEN: ${{ github.token }}
@@ -34,5 +34,5 @@ jobs:
           dist/NaiBox-windows-x64.zip dist/NaiBox-windows-x64.zip.sha256
           --repo "$env:GITHUB_REPOSITORY" --verify-tag --draft
           --title "NaiBox $env:GITHUB_REF_NAME"
-          --notes "Windows x64 用户请下载 NaiBox-windows-x64.zip，全部解压后双击 NaiBox.exe。自动认证和账户查询需要 Microsoft Edge。"
+          --notes "下载 NaiBox-windows-x64.zip，全部解压后双击 NaiBox.exe。"
           --generate-notes

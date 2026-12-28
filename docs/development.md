@@ -1,0 +1,30 @@
+# 开发与打包
+
+在 Windows x64 上使用 Python 3.14，以下命令均在仓库根目录执行。
+
+## 运行源码
+
+~~~powershell
+py -3.14 -m venv .venv
+.venv/Scripts/python.exe -m pip install -r requirements.txt
+.venv/Scripts/python.exe -m playwright install chromium
+.\NaiBox.cmd
+~~~
+
+入口为 `src/control.pyw`。单次诊断用 `.venv/Scripts/python.exe src/diagnose.py`，前台监测用 `.venv/Scripts/python.exe src/monitor.py`，停止时追加 `--stop`。
+
+源码版使用 Chromium，浏览器配置位于 `%LOCALAPPDATA%\SEU-WLAN\SelfService`，日志和开关仍保存在仓库根目录。发布版使用 Edge，数据目录见[使用手册](guide.md)。两版共用 Windows 凭据和偏好。切换前关闭登录后启动并完全退出旧版，新版需另行启用自动认证并登录自助服务。从 v1.0.0 源码升级后，请重新设置登录后启动，以使用新的脚本路径。
+
+## 测试与构建
+
+~~~powershell
+.venv/Scripts/python.exe -m pip install -r requirements-build.txt
+.venv/Scripts/python.exe -m unittest -v
+.venv/Scripts/python.exe scripts/build.py
+~~~
+
+测试使用模拟页面和临时凭据。构建会重建 `dist/NaiBox`，在中文临时目录解压 ZIP 并检查面板、图标和 Edge。成功后在 `dist/` 生成 ZIP 和 SHA-256 校验文件。程序未做代码签名。[第三方组件声明](licenses/README.md)随包分发。
+
+## 发布
+
+更新 `src/runtime.py` 中的 `VERSION`，测试后提交并推送 main。给对应提交打同版本的 `v主版本.次版本.修订号` 标签并推送。GitHub Actions 会在 Windows 上复测、构建并创建 Release 草稿。核对说明和附件后发布，保留 `NaiBox-windows-x64.zip` 文件名以便首页直链生效。

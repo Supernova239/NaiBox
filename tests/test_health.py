@@ -6,7 +6,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from PySide6.QtWidgets import QApplication, QLineEdit
+from PySide6.QtWidgets import QApplication, QLineEdit, QPushButton
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 
@@ -539,6 +539,30 @@ class DashboardTests(unittest.TestCase):
             self.assertEqual(w.rates[-1]['metrics'][3:],[1,.5])
             w.speed_tick()
             self.assertEqual(w.rates[-1]['metrics'][3:],[None,None])
+
+    def test_monitor_start_and_windows_startup_use_same_script(self):
+        with patch.object(monitor, 'running', return_value=False), patch.object(dashboard.subprocess, 'Popen') as launch:
+            dashboard.start()
+            command = launch.call_args.args[0]
+        self.assertEqual(Path(command[-1]), Path(__file__).resolve().parents[1] / 'src' / 'monitor.py')
+        with patch.object(dashboard.winreg, 'CreateKey') as key, patch.object(dashboard.winreg, 'SetValueEx') as save:
+            self.w.autostart(True)
+            save.assert_called_once_with(key.return_value.__enter__.return_value, dashboard.KEY, 0,
+                                         dashboard.winreg.REG_SZ, dashboard.subprocess.list2cmdline(command))
+
+    def test_settings_links_and_version(self):
+        w = self.w
+        w.navigate(3)
+        w.resize(400, 540)
+        self.app.processEvents()
+        self.assertIn('v'+dashboard.VERSION, [v.text() for v in w.findChildren(dashboard.QLabel) if v.isVisible()])
+        buttons = {b.text().split()[0]: b for b in w.findChildren(QPushButton) if b.isVisible() and b.text()}
+        with patch.object(dashboard.webbrowser, 'open') as visit:
+            buttons['使用帮助'].click()
+            visit.assert_called_once_with('https://github.com/klay7w/NaiBox/blob/main/docs/guide.md')
+            buttons['GitHub'].click()
+            visit.assert_called_with('https://github.com/klay7w/NaiBox')
+        self.assertEqual(w.pages.currentWidget().horizontalScrollBar().maximum(), 0)
 
     def test_window_identity(self):
         self.assertEqual(self.w.windowTitle(),'NaiBox-东南大学校园网工具箱')

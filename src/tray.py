@@ -9,10 +9,9 @@ import win32event
 import win32gui as gui
 
 from health import display_units
-from runtime import PANEL, ROOT
+from runtime import ICON, PANEL
 
 TITLE = 'NaiBox-东南大学校园网工具箱'
-ICON = ROOT / 'NaiBox.ico'
 CLASS = 'SEU_WLAN_Tray_v1'
 CALLBACK = c.WM_APP + 1
 

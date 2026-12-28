@@ -29,7 +29,7 @@ import health
 import monitor
 import tray
 import wireless
-from runtime import MONITOR, PANEL
+from runtime import MONITOR, PANEL, VERSION
 from widgets import (Replay, Trend, Switch, DailyBars, Picker, Popup, Segments, GREEN, BLUE, MUTED, INK, COLORS, STYLE,
                      box, button, card, clock, label, row, rule, nav_button, symbol, icon)
 
@@ -37,6 +37,7 @@ STARTUP = subprocess.list2cmdline(MONITOR)
 RUN = r'Software\Microsoft\Windows\CurrentVersion\Run'
 KEY = 'SEU_WLAN_Monitor'
 APP_ID = 'SEU.WLAN.NetworkAssistant'
+REPOSITORY = 'https://github.com/klay7w/NaiBox'
 DAYS = (7, 14, 30)
 DAY_LABELS = [f'近 {day} 天' for day in DAYS]
 
@@ -1123,6 +1124,11 @@ class Dashboard(QWidget):
         rule(options)
         row(options,label('诊断日志'),None,button('打开  ↗',lambda: subprocess.Popen(['notepad.exe',str(monitor.LOG)]),'link'))
         body.addWidget(panel)
+        panel, about = card()
+        row(about, label('NaiBox',14,INK,True), label('v'+VERSION,12,MUTED), None,
+            button('使用帮助  ↗',lambda: webbrowser.open(REPOSITORY+'/blob/main/docs/guide.md'),'link'),
+            button('GitHub  ↗',lambda: webbrowser.open(REPOSITORY),'link'), gap=14)
+        body.addWidget(panel)
         body.addStretch()
 
     def toggle_login(self):
@@ -1333,6 +1339,7 @@ def main():
     shell.SetCurrentProcessExplicitAppUserModelID(APP_ID)
     app = QApplication(sys.argv)
     app.setApplicationName(tray.TITLE)
+    app.setApplicationVersion(VERSION)
     app.setWindowIcon(QIcon(str(tray.ICON)))
     app.setStyle('Fusion')
     palette = app.palette()

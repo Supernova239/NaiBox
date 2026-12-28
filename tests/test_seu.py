@@ -16,11 +16,23 @@ import auth
 import campus
 import diagnose as net
 import monitor
+import runtime
 import tray
 import wireless
 
 
 class LaunchTests(unittest.TestCase):
+    def test_source_layout_preserves_local_state(self):
+        root = Path(__file__).resolve().parents[1]
+        self.assertEqual(runtime.DATA, root)
+        self.assertEqual(monitor.LOG, root / 'diagnosis.jsonl')
+        self.assertEqual(auth.ENABLED, root / 'auto.enabled')
+        self.assertEqual(tray.ICON, root / 'assets' / 'NaiBox.ico')
+        self.assertTrue(tray.ICON.is_file())
+        for command, script in [(runtime.PANEL, 'control.pyw'), (runtime.MONITOR, 'monitor.py')]:
+            self.assertEqual(Path(command[-1]), root / 'src' / script)
+            self.assertTrue(Path(command[-1]).is_file())
+
     def test_packaged_launch_uses_exe_and_local_data(self):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, LOCALAPPDATA=folder), \
                 patch.object(sys, 'frozen', True, create=True), patch.object(sys, 'executable', 'D:/应用 程序/NaiBox.exe'):
@@ -28,13 +40,14 @@ class LaunchTests(unittest.TestCase):
             self.assertEqual(settings['PANEL'], [sys.executable])
             self.assertEqual(settings['MONITOR'], [sys.executable, '--monitor'])
             self.assertEqual(settings['DATA'], Path(folder) / 'SEU-WLAN')
+            self.assertEqual(settings['ICON'], settings['ROOT'] / 'NaiBox.ico')
             self.assertTrue(settings['DATA'].is_dir())
             self.assertEqual(settings['CHANNEL'], 'msedge')
             self.assertEqual(settings['PROFILE'], settings['DATA'] / 'SelfServiceEdge')
 
     def test_monitor_entry_does_not_open_panel(self):
         with patch.object(sys, 'argv', ['NaiBox.exe', '--monitor']), patch.object(monitor,'main') as main:
-            runpy.run_path(str(tray.ROOT / 'control.pyw'), run_name='__main__')
+            runpy.run_path(runtime.PANEL[-1], run_name='__main__')
             main.assert_called_once_with()
 
 
@@ -136,6 +149,11 @@ class WirelessTests(unittest.TestCase):
 
 
 class TrayTests(unittest.TestCase):
+    def test_reopen_panel_from_tray(self):
+        with patch.object(tray.gui, 'FindWindow', return_value=0), patch.object(tray.subprocess, 'Popen') as launch:
+            tray.open_panel()
+            launch.assert_called_once_with(runtime.PANEL)
+
     def test_status_and_stale_data(self):
         now = datetime.now()
         data = dict(state='正常', signal='97%', ping='12ms', account='在线',

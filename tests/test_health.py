@@ -669,3 +669,6 @@ class DashboardTests(unittest.TestCase):
             w.auto_auth.click()
             self.assertTrue(dashboard.auth.ENABLED.exists())
             forget.assert_not_called()
+
+    def test_disabled_link_button_uses_muted_style(self):
+        self.assertIn('QPushButton#link:disabled', dashboard.STYLE)

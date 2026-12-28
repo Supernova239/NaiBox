@@ -1,8 +1,7 @@
 """Windows controls limited to the saved SEU-WLAN profile."""
-import re
 import time
 
-from diagnose import SSID, field, run
+from diagnose import SSID, adapters, field, run
 
 
 def wlan(*args):
@@ -13,15 +12,10 @@ def wlan(*args):
 
 
 def status():
-    raw = wlan('show', 'interfaces')
-    adapters = []
-    for part in re.split(r'(?mi)(?=^[ \t]*(?:Name|名称)[ \t]*[:：])', raw):
-        name = field(part, 'Name|名称')
-        if name:
-            adapters.append((name, field(part, 'SSID')))
-    if not adapters:
+    interfaces = list(adapters(wlan('show', 'interfaces')))
+    if not interfaces:
         raise RuntimeError('未找到无线网卡')
-    name, current = next((a for a in adapters if a[1] == SSID), adapters[0])
+    name, current, _ = next((a for a in interfaces if a[1] == SSID), interfaces[0])
     try:
         profile = wlan('show', 'profiles', 'name=' + SSID, 'interface=' + name)
     except RuntimeError:

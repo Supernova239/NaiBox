@@ -29,20 +29,23 @@ import health
 import monitor
 import tray
 import wireless
+from runtime import MONITOR, PANEL
 from widgets import (Replay, Trend, Switch, DailyBars, Picker, Popup, Segments, GREEN, BLUE, MUTED, INK, COLORS, STYLE,
                      box, button, card, clock, label, row, rule, nav_button, symbol, icon)
 
-COMMAND = [str(Path(sys.executable).with_name('pythonw.exe')), str(auth.ROOT / 'monitor.py')]
+STARTUP = subprocess.list2cmdline(MONITOR)
 RUN = r'Software\Microsoft\Windows\CurrentVersion\Run'
 KEY = 'SEU_WLAN_Monitor'
 APP_ID = 'SEU.WLAN.NetworkAssistant'
+DAYS = (7, 14, 30)
+DAY_LABELS = [f'近 {day} 天' for day in DAYS]
 
 
 def taskbar_icon(window):
     # Tell Explorer how to display and reopen this window independently of pythonw.exe.
     store = propsys.SHGetPropertyStoreForWindow(int(window.winId()),propsys.IID_IPropertyStore)
     properties = {
-        pscon.PKEY_AppUserModel_RelaunchCommand: subprocess.list2cmdline([COMMAND[0],str(auth.ROOT/'control.pyw')]),
+        pscon.PKEY_AppUserModel_RelaunchCommand: subprocess.list2cmdline(PANEL),
         pscon.PKEY_AppUserModel_RelaunchDisplayNameResource: tray.TITLE,
         pscon.PKEY_AppUserModel_RelaunchIconResource: str(tray.ICON)+',0',
         pscon.PKEY_AppUserModel_ID: APP_ID,
@@ -58,7 +61,7 @@ def taskbar_icon(window):
 
 def start():
     if not monitor.running():
-        subprocess.Popen(COMMAND, cwd=auth.ROOT, creationflags=subprocess.CREATE_NO_WINDOW)
+        subprocess.Popen(MONITOR, creationflags=subprocess.CREATE_NO_WINDOW)
 
 
 def since(days):
@@ -397,10 +400,8 @@ class Dashboard(QWidget):
 
         panel, graph = card(12)
         page.addWidget(panel)
-        self.range = Picker()
+        self.range = Picker(['近 15 分钟','近 1 小时','近 6 小时'], 1)
         self.range.setAccessibleName('网关趋势范围')
-        self.range.addItems(['近 15 分钟','近 1 小时','近 6 小时'])
-        self.range.setCurrentIndex(1)
         self.range.currentIndexChanged.connect(self.change_range)
         row(graph,label('网关质量',14,INK,True),None,self.range)
         metrics = box(horizontal=True, gap=7)
@@ -457,11 +458,10 @@ class Dashboard(QWidget):
             b = button('',lambda checked=False,i=i:self.open_activity(i),'activity')
             line = box(b,horizontal=True,gap=8)
             dot, name, detail, stamp = label('●',10),label(),label('',12,MUTED),label('',12,MUTED)
-            for item in [dot,name,detail,None,stamp]:
-                if item is None:
-                    line.addStretch()
-                else:
-                    line.addWidget(item)
+            for item in (dot, name, detail):
+                line.addWidget(item)
+            line.addStretch()
+            line.addWidget(stamp)
             b.setFixedHeight(23)
             summary.addWidget(b)
             self.activities.append((b,dot,name,detail,stamp))
@@ -570,11 +570,8 @@ class Dashboard(QWidget):
 
     def build_history(self,body):
         panel, history = card()
-        self.period = Picker()
-        self.period.addItems(['今天','昨天','近 7 天','近 30 天'])
-        self.period.setCurrentIndex(3)
-        self.kind = Picker()
-        self.kind.addItems(['全部类型', *health.HINTS])
+        self.period = Picker(['今天','昨天','近 7 天','近 30 天'], 3)
+        self.kind = Picker(['全部类型', *health.HINTS])
         self.total = label('',12,MUTED)
         row(history,label('事件',14,INK,True),self.total,None,self.kind,self.period,gap=5)
         self.list = QListWidget()
@@ -640,12 +637,9 @@ class Dashboard(QWidget):
 
     def build_patterns(self,body):
         panel, analysis = card()
-        self.days = Picker()
-        self.days.addItems(['近 7 天','近 14 天','近 30 天'])
-        self.days.setCurrentIndex(2)
+        self.days = Picker(DAY_LABELS, 2)
         self.days.currentIndexChanged.connect(self.analyze)
-        self.chart = Picker()
-        self.chart.addItems(['每日无线断开','外网异常时长','自动恢复次数','平均恢复耗时','高延迟时长','网关延迟热力图'])
+        self.chart = Picker(['每日无线断开','外网异常时长','自动恢复次数','平均恢复耗时','高延迟时长','网关延迟热力图'])
         self.chart.currentIndexChanged.connect(self.analyze)
         row(analysis,self.chart,None,self.days)
         self.totals = columns(analysis,['无线断开','自动恢复','外网异常时长'])
@@ -677,11 +671,20 @@ class Dashboard(QWidget):
         body.addStretch()
         self.groups = []
 
+    def show_totals(self, labels, cutoff):
+        drops = [r for r in self.drops if r['ts'] >= cutoff]
+        restored = [e for e in self.events if e.restored and e.restored >= cutoff]
+        self.connected, offline, _ = health.daily_summary(self.rows, cutoff)
+        labels[0].setText(str(len(drops)))
+        labels[1].setText(str(sum(e.automatic for e in restored)))
+        labels[2].setText(duration(offline) if self.samples and self.samples[-1]['ts'] >= cutoff else '—')
+        return drops, restored
+
     def analyze(self):
-        days = [7,14,30][self.days.currentIndex()]
+        days = DAYS[self.days.currentIndex()]
         first = datetime.now().replace(hour=0,minute=0,second=0,microsecond=0)-timedelta(days=days-1)
         cutoff = first.timestamp()
-        drops = [r for r in self.drops if r['ts'] >= cutoff]
+        drops, restored = self.show_totals(self.totals, cutoff)
         ends = {}
         self.drop_starts = {}
         for e in self.events:
@@ -696,14 +699,10 @@ class Dashboard(QWidget):
                     ends[last] = r['ts']
                     last = None
         self.drop_ends = ends
-        _, offline, _ = health.daily_summary(self.rows,cutoff)
-        self.totals[2].setText(duration(offline) if self.samples and self.samples[-1]['ts']>=cutoff else '—')
         mode = self.chart.currentIndex()
         self.daily_bars.setAccessibleName(self.chart.currentText())
         self.daily_bars.plot(first.date(),health.chart_data(self.rows,self.events,first.date(),days,mode),
                              ['次','秒','次','秒','秒','ms'][mode])
-        restored = [e for e in self.events if e.restored and e.restored>=cutoff]
-        self.totals[1].setText(str(sum(bool(e.automatic) for e in restored)))
         times = [e.restored-e.start for e in restored]
         self.recovery.setText(f'平均恢复 {duration(sum(times)/len(times))}    ·    最长 {duration(max(times))}' if times else '')
         self.recovery.setVisible(bool(times))
@@ -711,7 +710,6 @@ class Dashboard(QWidget):
         if getattr(self,'pattern_key',None) == key:
             return
         self.pattern_key = key
-        self.totals[0].setText(str(len(drops)))
         index = self.rules.currentRow()
         title = self.groups[index][0] if index>=0 else ''
         patterns = health.patterns(drops)
@@ -753,8 +751,7 @@ class Dashboard(QWidget):
 
     def build_wireless(self,body):
         panel,aps = card()
-        self.ap_days = Picker()
-        self.ap_days.addItems(['近 7 天','近 14 天','近 30 天'])
+        self.ap_days = Picker(DAY_LABELS)
         self.ap_days.currentIndexChanged.connect(self.show_wireless)
         row(aps,label('接入点',14,INK,True),None,self.ap_days)
         self.no_aps = label('暂无接入点采样',12,MUTED)
@@ -792,7 +789,7 @@ class Dashboard(QWidget):
                 self.show_devices()
 
     def show_wireless(self):
-        cutoff = since([7,14,30][self.ap_days.currentIndex()])
+        cutoff = since(DAYS[self.ap_days.currentIndex()])
         groups, switches = health.access_points(r for r in self.rows if r['ts']>=cutoff)
         names = {k:self.prefs.value('ap/'+k,'') or 'AP · '+k[-5:].upper() for k in groups}
         current = self.ap_list.currentItem()
@@ -903,17 +900,11 @@ class Dashboard(QWidget):
     def query_account(self):
         for b in self.refresh_buttons:
             b.setEnabled(False)
-        for v in self.device_counts+self.bill_totals:
+        for v in self.device_counts + self.bill_totals + [self.balance, self.used, self.plan]:
             v.setText('—')
-        self.account_stamp.clear()
-        self.device_summary.clear()
-        self.bill_summary.clear()
-        self.device_stamp.clear()
-        self.bill_stamp.clear()
+        for field in (self.account_stamp, self.device_summary, self.bill_summary, self.device_stamp, self.bill_stamp):
+            field.clear()
         self.query_progress('正在连接学校…')
-        self.balance.setText('—')
-        self.used.setText('—')
-        self.plan.setText('—')
         self.flow_panel.hide()
         self.device_data.clear()
         self.device_edit.setEnabled(False)
@@ -1120,13 +1111,12 @@ class Dashboard(QWidget):
         startup = Switch('登录后启动监测',self.autostart)
         try:
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER,RUN) as key:
-                startup.setChecked(winreg.QueryValueEx(key,KEY)[0] == subprocess.list2cmdline(COMMAND))
+                startup.setChecked(winreg.QueryValueEx(key,KEY)[0] == STARTUP)
         except FileNotFoundError:
             pass
         row(options,label('登录 Windows 后启动监测'),None,startup)
         rule(options)
-        self.unit = Picker()
-        self.unit.addItems(['MB/s','Mbps'])
+        self.unit = Picker(['MB/s','Mbps'])
         self.unit.setCurrentText(self.prefs.value('unit','MB/s'))
         self.unit.currentTextChanged.connect(lambda u:self.prefs.setValue('unit',u))
         row(options,label('实时网速单位'),None,self.unit)
@@ -1143,7 +1133,7 @@ class Dashboard(QWidget):
     def autostart(self, checked):
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN) as key:
             if checked:
-                winreg.SetValueEx(key,KEY,0,winreg.REG_SZ,subprocess.list2cmdline(COMMAND))
+                winreg.SetValueEx(key,KEY,0,winreg.REG_SZ,STARTUP)
             else:
                 try:
                     winreg.DeleteValue(key,KEY)
@@ -1277,11 +1267,7 @@ class Dashboard(QWidget):
         self.drops = [r for r in rows if r.get('event')=='8003']
         self.events = events
         self.warning = warning
-        midnight = since(1)
-        self.connected, offline, _ = health.daily_summary(rows, midnight)
-        self.today[0].setText(str(sum(r['ts']>=midnight for r in self.drops)))
-        self.today[1].setText(str(sum(1 for e in events if e.automatic and e.restored>=midnight)))
-        self.today[2].setText(duration(offline) if self.samples and self.samples[-1]['ts']>=midnight else '—')
+        self.show_totals(self.today, since(1))
         self.show_status()
         self.plot()
         self.show_activity(rows)
@@ -1340,7 +1326,8 @@ class Dashboard(QWidget):
 
 
 def main():
-    if tray.gui.FindWindow(None,tray.TITLE):
+    smoke = '--smoke-test' in sys.argv
+    if not smoke and tray.gui.FindWindow(None,tray.TITLE):
         tray.open_panel()
         return
     shell.SetCurrentProcessExplicitAppUserModelID(APP_ID)
@@ -1357,5 +1344,16 @@ def main():
     app.setStyleSheet(STYLE)
     window = Dashboard()
     taskbar_icon(window)
+    if smoke:
+        from tempfile import TemporaryDirectory
+        window.close()
+        if not window.windowIcon().availableSizes():
+            sys.exit(1)
+        with TemporaryDirectory() as profile, campus.sync_playwright() as pw:
+            campus.PROFILE = Path(profile)
+            with campus.open_profile(pw, headless=True) as context:
+                if context.pages[0].evaluate('1 + 1') != 2:
+                    sys.exit(1)
+        return
     window.show()
     app.exec()

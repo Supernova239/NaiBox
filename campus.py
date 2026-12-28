@@ -1,21 +1,20 @@
 """On-demand SEU self-service with its own local browser profile."""
-import os
-from pathlib import Path
 import re
 from urllib.parse import urljoin, urlsplit
 
 from playwright.sync_api import sync_playwright, Error, TimeoutError
 from PySide6.QtCore import QThread, Signal
 
+from runtime import CHANNEL, PROFILE
+
 SERVICE = 'https://selfservice.seu.edu.cn/Self/'
 DASHBOARD = SERVICE + 'dashboard'
 BILLS = SERVICE + 'bill/monthPay'
 LISTS = {'在线': DASHBOARD+'/getOnlineList', '绑定': SERVICE+'service/getMacList'}
-PROFILE = Path(os.environ['LOCALAPPDATA']) / 'SEU-WLAN' / 'SelfService'
 
 
 def open_profile(pw, *, headless=False):
-    return pw.chromium.launch_persistent_context(PROFILE,headless=headless,timeout=12000,
+    return pw.chromium.launch_persistent_context(PROFILE,channel=CHANNEL,headless=headless,timeout=12000,
                                                 args=['--no-proxy-server'],accept_downloads=False)
 
 
@@ -59,7 +58,7 @@ def read_devices(page,result,source,cancelled):
     offset = 0
     previous = None
     sort = 'order=asc' if source=='在线' else 'searchText=&sortName=2&sortOrder=DESC'
-    for number in range(1,11):  # ponytail: ten pages max, leave incomplete totals unconfirmed.
+    for number in range(1,11):  # Leave incomplete totals unconfirmed after ten pages.
         if cancelled():
             return
         try:
@@ -198,6 +197,6 @@ class Query(QThread):
             self.done.emit(None,str(error))
         except Error:
             if page is None:
-                self.done.emit(None,'浏览器启动失败')
+                self.done.emit(None,'浏览器启动失败，请检查 Microsoft Edge' if CHANNEL else '浏览器启动失败，请安装 Chromium')
             else:
                 self.done.emit(None,'已取消查询' if page.is_closed() else '查询中断，请重试')

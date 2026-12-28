@@ -1,8 +1,6 @@
 """Windows notification area for the existing SEU-WLAN monitor."""
 from datetime import datetime
-from pathlib import Path
 import subprocess
-import sys
 import time
 
 import win32api
@@ -11,8 +9,8 @@ import win32event
 import win32gui as gui
 
 from health import display_units
+from runtime import PANEL, ROOT
 
-ROOT = Path(__file__).resolve().parent
 TITLE = 'NaiBox-东南大学校园网工具箱'
 ICON = ROOT / 'NaiBox.ico'
 CLASS = 'SEU_WLAN_Tray_v1'
@@ -49,7 +47,7 @@ def open_panel():
             gui.ShowWindow(window, c.SW_RESTORE)
         foreground(window)
     else:
-        subprocess.Popen([Path(sys.executable).with_name('pythonw.exe'), ROOT / 'control.pyw'], cwd=ROOT)
+        subprocess.Popen(PANEL)
 
 
 def popup(hwnd, tip, log):

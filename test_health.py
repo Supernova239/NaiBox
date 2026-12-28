@@ -31,6 +31,14 @@ def event(offset, code):
 
 
 class HealthTests(unittest.TestCase):
+    def test_summary_and_chart_skip_monitor_breaks(self):
+        t = datetime(2026,12,15,12).timestamp()
+        rows = health.combine([sample(0,ts=t,external='curl-28',probes=[320]*3),
+                               dict(action='停止监测',ts=t+4),sample(0,ts=t+8)], [], t+8)
+        self.assertEqual(health.daily_summary(rows,t)[1:], (0,0))
+        for mode in (1,4):
+            self.assertEqual(health.chart_data(rows,[],datetime.fromtimestamp(t).date(),1,mode), [0])
+
     def test_checkup_without_address(self):
         data = dict.fromkeys(['model','radio','band','channel','signal','bssid','rx','tx','gateway','dhcp'],'')
         data.update(wifi=diagnose.SSID,ip='169.254.0.1',adapter='WLAN')
@@ -220,6 +228,7 @@ class DashboardTests(unittest.TestCase):
         self.assertFalse(w.total.text())
         w.nav[2].click()
         w.stats.setCurrentIndex(0)
+        self.assertEqual(w.totals[0].text(), '1')
         w.jump.click()
         self.assertTrue(w.replay_panel.isVisible())
         self.assertEqual(w.event_title.text(),'无线断开')

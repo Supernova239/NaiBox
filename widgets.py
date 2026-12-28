@@ -177,8 +177,10 @@ class Popup(QMenu):
 
 
 class Picker(QComboBox):
-    def __init__(self):
+    def __init__(self, items, index=0):
         super().__init__()
+        self.addItems(items)
+        self.setCurrentIndex(index)
         self.setCursor(Qt.PointingHandCursor)
         self.chevron = icon('下拉')
 

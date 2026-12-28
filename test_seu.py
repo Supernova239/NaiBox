@@ -1,3 +1,6 @@
+import os
+import runpy
+import sys
 import tempfile
 import unittest
 from datetime import datetime, timedelta
@@ -17,7 +20,36 @@ import tray
 import wireless
 
 
+class LaunchTests(unittest.TestCase):
+    def test_packaged_launch_uses_exe_and_local_data(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, LOCALAPPDATA=folder), \
+                patch.object(sys, 'frozen', True, create=True), patch.object(sys, 'executable', 'D:/应用 程序/NaiBox.exe'):
+            settings = runpy.run_module('runtime')
+            self.assertEqual(settings['PANEL'], [sys.executable])
+            self.assertEqual(settings['MONITOR'], [sys.executable, '--monitor'])
+            self.assertEqual(settings['DATA'], Path(folder) / 'SEU-WLAN')
+            self.assertTrue(settings['DATA'].is_dir())
+            self.assertEqual(settings['CHANNEL'], 'msedge')
+            self.assertEqual(settings['PROFILE'], settings['DATA'] / 'SelfServiceEdge')
+
+    def test_monitor_entry_does_not_open_panel(self):
+        with patch.object(sys, 'argv', ['NaiBox.exe', '--monitor']), patch.object(monitor,'main') as main:
+            runpy.run_path(str(tray.ROOT / 'control.pyw'), run_name='__main__')
+            main.assert_called_once_with()
+
+
 class WirelessTests(unittest.TestCase):
+    def test_panel_and_monitor_choose_same_adapter(self):
+        raw = 'Name : Wi-Fi\n SSID : Other\nName : WLAN 3\n SSID : SEU-WLAN\n Signal : 80%'
+        config = SimpleNamespace(returncode=0, stdout=b'IP Address : 10.0.0.1')
+        with patch.object(net, 'run', side_effect=[SimpleNamespace(stdout=raw.encode()), config]):
+            data = net.network()
+        with patch.object(wireless, 'wlan', side_effect=[raw, 'Connection mode : Connect automatically']):
+            self.assertEqual(wireless.status(), (data['adapter'], data['wifi'], True))
+        self.assertEqual((data['adapter'], data['signal']), ('WLAN 3', '80%'))
+        with patch.object(net, 'run', return_value=SimpleNamespace(stdout=raw.split('Name : WLAN')[0].encode())):
+            self.assertEqual(net.network(), {'wifi': '其他网络'})
+
     def test_recover_stalled_link(self):
         recovery = monitor.LinkRecovery()
         failed = dict(wifi=net.SSID, adapter='WLAN 3', ip='10.0.0.1', ping='无响应',

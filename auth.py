@@ -1,5 +1,4 @@
 """One guarded submission through the university's own login page."""
-from pathlib import Path
 import time
 from urllib.parse import urlsplit
 
@@ -8,11 +7,11 @@ import win32cred
 from playwright.sync_api import sync_playwright
 
 import diagnose as net
+from runtime import CHANNEL, DATA
 
-ROOT = Path(__file__).resolve().parent
 TARGET = 'SEU-WLAN/AutoLogin/w.seu.edu.cn'
-ENABLED = ROOT / 'auto.enabled'
-PAUSED = ROOT / 'auto.paused'
+ENABLED = DATA / 'auto.enabled'
+PAUSED = DATA / 'auto.paused'
 USER = 'input[type=text][name=DDDDD]:visible'
 PASSWORD = 'input[type=password][name=upass]:visible'
 BUTTON = 'input[type=button][name="0MKKey"]:visible'
@@ -69,15 +68,12 @@ def allowed(url):
             'logout' not in u.path.lower())
 
 
-def fill_form(page, user, password):
-    page.locator(USER).fill(user)
-    page.locator(PASSWORD).fill(password)
-    page.locator(BUTTON).click()
-
-
 def login(ip, stopping=lambda: False):
     sent = False
     ready = False
+
+    def cancelled():
+        return stopping() or not ENABLED.exists() or resume_at() or net.network().get('ip') != ip
 
     def guard(route):
         nonlocal sent
@@ -86,9 +82,7 @@ def login(ip, stopping=lambda: False):
             return route.abort()
         target = urlsplit(url)
         if target.path.rstrip('/') == '/eportal/portal/login':
-            if target.port != 804:
-                return route.abort()
-            if not ready or sent or stopping() or not ENABLED.exists() or resume_at() or net.network().get('ip') != ip:
+            if target.port != 804 or not ready or sent or cancelled():
                 return route.abort()
             sent = True
         # A browser may otherwise follow a redirect without invoking guard again.
@@ -101,7 +95,7 @@ def login(ip, stopping=lambda: False):
             return route.abort()
 
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(args=['--no-proxy-server'], timeout=15000)
+        browser = pw.chromium.launch(channel=CHANNEL, args=['--no-proxy-server'], timeout=15000)
         context = browser.new_context(service_workers='block', accept_downloads=False)
         context.route('**/*', guard)
         context.route_web_socket('**/*', lambda ws: ws.close())
@@ -110,12 +104,13 @@ def login(ip, stopping=lambda: False):
         page.goto(net.PORTAL, wait_until='domcontentloaded')
         page.locator(BUTTON).wait_for()
         page.wait_for_function("typeof window.ee === 'function'")
-        if (stopping() or not allowed(page.url) or not ENABLED.exists() or resume_at() or net.network().get('ip') != ip
-                or net.account(ip) != '离线'):
+        if not allowed(page.url) or cancelled() or net.account(ip) != '离线':
             return '状态变化，取消登录'
         cred = win32cred.CredRead(TARGET, win32cred.CRED_TYPE_GENERIC, 0)
         ready = True
-        fill_form(page, cred['UserName'], cred['CredentialBlob'].decode('utf-16-le'))
+        page.locator(USER).fill(cred['UserName'])
+        page.locator(PASSWORD).fill(cred['CredentialBlob'].decode('utf-16-le'))
+        page.locator(BUTTON).click()
         for _ in range(5):
             page.wait_for_timeout(1200)
             if net.account(ip) == '在线':

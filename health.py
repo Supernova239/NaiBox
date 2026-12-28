@@ -7,6 +7,7 @@ import re
 from statistics import median, fmean
 
 DAY = 86400
+MONITOR_EVENTS = ('启动监测', '停止监测')
 
 
 def display_units(text):
@@ -51,7 +52,7 @@ def daily_summary(rows, midnight):
             connected = r['ts']
         if r.get('event') == '8003' or r.get('state') == '未连接 SEU-WLAN':
             connected = None
-        if r.get('action') in ('启动监测', '停止监测'):
+        if r.get('action') in MONITOR_EVENTS:
             prior = None
         if 'state' not in r:
             continue
@@ -119,7 +120,7 @@ def combine(rows, wireless, now):
     window = deque()
     last = None
     for r in result:
-        if r.get('event') == '8003' or r.get('action') in ('启动监测', '停止监测'):
+        if r.get('event') == '8003' or r.get('action') in MONITOR_EVENTS:
             window.clear()
         if 'state' not in r:
             continue
@@ -186,7 +187,8 @@ def describe(r):
         return r['action'], '无线连接' if '自动重连' in r['action'] else '自动认证', 'blue'
     if 'account' not in r:
         return r['state'], '等待下一轮采样', 'orange'
-    title = problem(r) or '外网可达，账号在线'
+    issue = problem(r)
+    title = issue or '外网可达，账号在线'
     if title == '主站异常' and r['external'] == 'curl-28':
         title = '主站超时'
     if r.get('action'):
@@ -201,7 +203,7 @@ def describe(r):
         detail += '  ·  校内可达'
     else:
         detail += '  ·  内外网未确认'
-    return title, detail, ('red' if not reachable(r) else 'orange' if problem(r) else 'green')
+    return title, detail, ('red' if not reachable(r) else 'orange' if issue else 'green')
 
 
 @dataclass
@@ -231,7 +233,7 @@ def incidents(rows):
     for r in rows:
         t = r['ts']
         event = r.get('event')
-        if r.get('action') in ('停止监测', '启动监测'):
+        if r.get('action') in MONITOR_EVENTS:
             before = None
             active = None
             continue
@@ -301,7 +303,7 @@ def access_points(rows):
     switches = []
     previous = None
     for r in rows:
-        if r.get('action') in ('停止监测','启动监测') or r.get('event') == '8003':
+        if r.get('action') in MONITOR_EVENTS or r.get('event') == '8003':
             previous = None
         if 'state' not in r:
             continue
@@ -328,7 +330,7 @@ def chart_data(rows, events, first, days, mode):
         return [round(fmean(totals[i]),1) if mode == 3 and totals[i] else len(totals[i]) for i in range(days)]
     prev = None
     for r in rows:
-        if r.get('action') in ('停止监测','启动监测'):
+        if r.get('action') in MONITOR_EVENTS:
             prev = None
         if 'state' not in r:
             continue

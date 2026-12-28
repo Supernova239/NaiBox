@@ -1,5 +1,6 @@
 # Local sessions, diagnostics and development material
 /work/
+/SelfService*/
 /auto.*
 /last-attempt
 /diagnosis.jsonl*
@@ -14,4 +15,4 @@ __pycache__/
 /.ruff_cache/
 /build/
 /dist/
-/*.spec
+/NaiBox-windows-x64.zip*

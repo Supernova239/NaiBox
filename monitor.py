@@ -15,11 +15,12 @@ import auth
 import diagnose as net
 import tray
 import wireless
+from runtime import DATA
 
 STOP = r'Local\SEU_WLAN_Monitor_Stop_v1'
-STATUS = auth.ROOT / 'status.json'
-LOG = auth.ROOT / 'diagnosis.jsonl'
-LAST = auth.ROOT / 'last-attempt'
+STATUS = DATA / 'status.json'
+LOG = DATA / 'diagnosis.jsonl'
+LAST = DATA / 'last-attempt'
 logger = logging.getLogger('seu')
 
 
@@ -176,10 +177,14 @@ def running(stop=False):
     return True
 
 
-if __name__ == '__main__':
+def main():
     if '--stop' in sys.argv:
         running(stop=True)
     else:
         event = win32event.CreateEvent(None, True, False, STOP)
         if win32api.GetLastError() != 183:
             monitor(event)
+
+
+if __name__ == '__main__':
+    main()

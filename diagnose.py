@@ -20,6 +20,8 @@ PORTAL = 'https://w.seu.edu.cn/'
 STATUS = PORTAL + 'drcom/chkstatus?callback=seucheck'
 PROBE = 'http://www.msftconnecttest.com/connecttest.txt'
 SSID = 'SEU-WLAN'
+CAMPUS = 'https://www.seu.edu.cn/'
+BACKUP = 'https://www.baidu.com/robots.txt'
 
 
 def run(name, *args):
@@ -43,12 +45,18 @@ def octets(adapter):
         return struct.unpack_from('=Q64xQ', entry, 1208)
 
 
+def adapters(raw):
+    for part in re.split(r'(?mi)(?=^[ \t]*(?:Name|名称)[ \t]*[:：])', raw):
+        name = field(part, 'Name|名称')
+        if name:
+            yield name, field(part, 'SSID'), part
+
+
 def network(details=False):
     raw = run('netsh', 'wlan', 'show', 'interfaces').stdout.decode('oem', 'replace')
-    for part in re.split(r'(?mi)(?=^[ \t]*(?:Name|名称)[ \t]*[:：])', raw):
-        if field(part, 'SSID') != SSID:
+    for name, ssid, part in adapters(raw):
+        if ssid != SSID:
             continue
-        name = field(part, 'Name|名称')
         cfg = run('netsh', 'interface', 'ipv4', 'show', 'addresses', 'name=' + name)
         if cfg.returncode or not cfg.stdout.strip():
             raise RuntimeError('无法读取无线 IPv4 配置')
@@ -89,10 +97,10 @@ def checkup(title):
         code = fetch(ip,url)[0]
         return {'curl-6':'域名解析失败','curl-28':'连接超时','curl-60':'证书异常','200':'可达'}.get(code,code)
     with ThreadPoolExecutor(5) as pool:
-        tests = [pool.submit(test,url) for url in (PORTAL,'https://www.seu.edu.cn/','https://www.baidu.com/robots.txt')]
+        tests = [pool.submit(test,url) for url in (PORTAL, CAMPUS, BACKUP)]
         status = pool.submit(account,ip)
         gw = pool.submit(ping,ip,data['gateway'])
-        v6 = run('curl','-q','-6','--noproxy','*','-s','--max-time','4','-I','https://www.seu.edu.cn/')
+        v6 = run('curl','-q','-6','--noproxy','*','-s','--max-time','4','-I',CAMPUS)
     codes = [t.result() for t in tests]
     resolved = '解析失败' if '域名解析失败' in codes else '已解析' if all(c=='可达' for c in codes) else '未确认'
     return result + [('域名解析',resolved),('网关响应',gw.result()[0]),('校园网账号',status.result()),
@@ -174,8 +182,8 @@ def sample():
         data['ping'], data['probes'] = gw.result()
         data.update(account=auth.result(), external=web.result())
         if data['external'] != '正常':
-            campus = pool.submit(fetch, ip, 'https://www.seu.edu.cn/')
-            data['backup'] = fetch(ip, 'https://www.baidu.com/robots.txt')[0]
+            campus = pool.submit(fetch, ip, CAMPUS)
+            data['backup'] = fetch(ip, BACKUP)[0]
             data['campus'] = campus.result()[0]
     data['state'] = classify(data)
     return data
